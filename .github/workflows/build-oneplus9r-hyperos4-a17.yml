@@ -1,0 +1,237 @@
+name: Build OnePlus 9R (HyperOS 4 / Android 17) - FinaSU + SUSFS
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_branch:
+        description: 'kernel_oneplus_sm8250_A17 branch'
+        required: true
+        default: 'enforcing'
+      defconfig:
+        description: 'defconfig under arch/arm64/configs'
+        required: true
+        default: 'vendor/wcedla_a17_defconfig'
+      susfs:
+        description: 'Build with CONFIG_KSU_SUSFS (kernel branch must already carry the SUSFS kernel patch)'
+        required: true
+        type: boolean
+        default: false
+
+env:
+  KERNEL_REPO: 'muling0721/kernel_oneplus_sm8250_A17'
+  FINASU_URL: 'https://github.com/LyraVoid/FinaSU.git'
+  FINASU_REF: 'v2.3.0'
+  FINASU_MANAGER_URL: 'https://github.com/LyraVoid/FinaSU/releases/download/v2.3.0/FinaSU_v2.3.0_33493-release.apk'
+  KERNEL_RELEASE: '4.19.325-MuLing-perf+'
+  KBUILD_COMPILE_BY: ''
+
+jobs:
+  build:
+    name: OnePlus 9R (lemonades) - HyperOS 4 / A17 - FinaSU v2.3.0
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      KBUILD_BUILD_HOST: 'MuLing'
+
+    steps:
+      - name: ⏰ Checkout workflow repository
+        uses: actions/checkout@v4
+
+      - name: Checkout kernel source
+        run: |
+          git clone --depth 1 -b "${{ inputs.kernel_branch }}" \
+            "https://github.com/${{ env.KERNEL_REPO }}.git" kernel
+
+      - name: Fetch FinaSU ${{ env.FINASU_REF }}
+        run: |
+          git clone -b "${{ env.FINASU_REF }}" --single-branch \
+            "${{ env.FINASU_URL }}" FinaSU
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            flex bison bc cpio libssl-dev libelf-dev rsync lz4 xz-utils python3 perl zip unzip
+
+      - name: Fetch Clang r416183b (Clang 12) toolchain
+        run: |
+          git clone --depth=1 -b lineage-20.0 \
+            https://github.com/LineageOS/android_prebuilts_clang_kernel_linux-x86_clang-r416183b.git \
+            "$RUNNER_TOOL_CACHE/clang-r416183b"
+          "$RUNNER_TOOL_CACHE/clang-r416183b/bin/clang" --version
+          echo "$RUNNER_TOOL_CACHE/clang-r416183b/bin" >> "$GITHUB_PATH"
+
+      - name: 🧩 Hook FinaSU into the kernel tree (setup.sh)
+        working-directory: kernel
+        run: |
+          "$GITHUB_WORKSPACE/FinaSU/kernel/setup.sh" --dir "$GITHUB_WORKSPACE/FinaSU"
+          test -L drivers/kernelsu
+          test -f drivers/kernelsu/Kbuild
+          grep -q 'CONFIG_KSU' drivers/Makefile
+          grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig
+
+      - name: 🩹 Apply 4.19 ARM64 block-mapping fix (patch_memory.c)
+        run: |
+          python3 "$GITHUB_WORKSPACE/.github/scripts/finasu_a17_compat.py" --finasu "$GITHUB_WORKSPACE/FinaSU"
+
+      - name: 📦 Fetch FinaSU Manager and align signature slot
+        run: |
+          mkdir -p manager
+          curl -sSL --fail --retry 3 -o manager/FinaSU-manager.apk "${{ env.FINASU_MANAGER_URL }}"
+          test -s manager/FinaSU-manager.apk
+
+          CERT_INFO=$(python3 "$GITHUB_WORKSPACE/.github/scripts/extract_manager_cert.py" manager/FinaSU-manager.apk | head -n1)
+          CERT_SIZE=$(echo "$CERT_INFO" | awk '{print $1}')
+          CERT_HASH=$(echo "$CERT_INFO" | awk '{print $2}')
+          test -n "$CERT_SIZE"
+          test -n "$CERT_HASH"
+          echo "[+] FinaSU Manager cert: $CERT_SIZE $CERT_HASH"
+          {
+            echo "KSU_EXPECTED_SIZE2=$CERT_SIZE"
+            echo "KSU_EXPECTED_HASH2=$CERT_HASH"
+            echo "KSU_SECOND_SIGNATURE_RELEASE=1"
+          } >> "$GITHUB_ENV"
+
+          TAG="$(echo "${{ inputs.kernel_branch }}-$(basename "${{ inputs.defconfig }}")" | tr -c 'A-Za-z0-9._-' '-')"
+          TAG="${TAG}-finasu-${{ env.FINASU_REF }}"
+          if [[ "${{ inputs.susfs }}" == 'true' ]]; then TAG="${TAG}-susfs"; fi
+          echo "BUILD_TAG=$TAG" >> "$GITHUB_ENV"
+
+      - name: ⚙️ Configure kernel (${{ inputs.defconfig }})
+        working-directory: kernel
+        run: |
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            KERNELRELEASE="${{ env.KERNEL_RELEASE }}" \
+            "${{ inputs.defconfig }}"
+
+          ./scripts/config --file out/.config \
+            --enable KPROBES --enable KRETPROBES \
+            --enable KALLSYMS --enable KALLSYMS_ALL \
+            --enable EXT4_FS --enable TRACEPOINTS --enable HAVE_SYSCALL_TRACEPOINTS \
+            --enable FTRACE --enable FTRACE_SYSCALLS \
+            --enable THREAD_INFO_IN_TASK \
+            --enable KSU --enable KSU_HOOK_TRACEPOINT \
+            --disable KSU_HOOK_SUSFS_INLINE
+
+          if [[ "${{ inputs.susfs }}" == 'true' ]]; then
+            ./scripts/config --file out/.config \
+              --enable KSU_SUSFS \
+              --enable KSU_SUSFS_SUS_PATH \
+              --enable KSU_SUSFS_SUS_MOUNT \
+              --enable KSU_SUSFS_SUS_KSTAT \
+              --enable KSU_SUSFS_SPOOF_UNAME \
+              --enable KSU_SUSFS_ENABLE_LOG \
+              --enable KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+              --enable KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+              --enable KSU_SUSFS_OPEN_REDIRECT \
+              --enable KSU_SUSFS_SUS_MAP \
+              --enable KSU_SUSFS_PRIORITY_UID_FILTER
+          else
+            ./scripts/config --file out/.config --disable KSU_SUSFS
+          fi
+
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            KERNELRELEASE="${{ env.KERNEL_RELEASE }}" \
+            olddefconfig
+
+          echo "::group::[+] Effective FinaSU / SUSFS options"
+          grep -E 'CONFIG_(KSU|KPROBES|KRETPROBES|KALLSYMS|EXT4_FS|TRACEPOINTS|HAVE_SYSCALL_TRACEPOINTS|FTRACE|FTRACE_SYSCALLS|THREAD_INFO_IN_TASK)' out/.config | sort
+          echo "::endgroup::"
+
+          for opt in CONFIG_KSU CONFIG_KSU_HOOK_TRACEPOINT CONFIG_FTRACE_SYSCALLS CONFIG_KALLSYMS_ALL CONFIG_KPROBES CONFIG_EXT4_FS; do
+            if ! grep -qxF "$opt=y" out/.config; then
+              echo "::error::$opt is not enabled after olddefconfig."
+              exit 1
+            fi
+          done
+          if grep -qxF 'CONFIG_KSU_HOOK_SUSFS_INLINE=y' out/.config; then
+            echo "::error::CONFIG_KSU_HOOK_SUSFS_INLINE must stay disabled (Tracepoint backend)."
+            exit 1
+          fi
+          if [[ "${{ inputs.susfs }}" == 'true' ]] && ! grep -qxF 'CONFIG_KSU_SUSFS=y' out/.config; then
+            echo "::error::CONFIG_KSU_SUSFS=y requested but not enabled."
+            exit 1
+          fi
+
+      - name: 📚 Export kernel UAPI headers (preinit runner dependency)
+        working-directory: kernel
+        run: |
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            headers_install
+          test -f out/usr/include/linux/unistd.h
+
+      - name: 🚀 Build kernel Image
+        working-directory: kernel
+        run: |
+          export KBUILD_BUILD_VERSION="1-$(date -u +%Y%m%d-%H%M%S)"
+          make -j"$(nproc)" O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            KERNELRELEASE="${{ env.KERNEL_RELEASE }}" \
+            KCFLAGS="-Wno-error=unknown-warning-option" \
+            KSU_REQUIRE_PREINIT=1 \
+            KSU_EXPECTED_SIZE2="${KSU_EXPECTED_SIZE2}" \
+            KSU_EXPECTED_HASH2="${KSU_EXPECTED_HASH2}" \
+            KSU_SECOND_SIGNATURE_RELEASE=1 \
+            Image
+
+      - name: ✅ Verify build output
+        working-directory: kernel
+        run: |
+          test -f out/drivers/kernelsu/preinit/runner.elf
+          test -f out/arch/arm64/boot/Image
+          echo "[+] preinit runner: $(ls -l out/drivers/kernelsu/preinit/runner.elf | awk '{print $5}') bytes"
+          echo "[+] Image sha256: $(sha256sum out/arch/arm64/boot/Image)"
+          echo "[+] Kernel banner:"
+          grep -a -m1 -o 'Linux version [^[:cntrl:]]*' out/arch/arm64/boot/Image || true
+          grep -E 'UTS_VERSION|LINUX_COMPILE_BY|LINUX_COMPILE_HOST' out/include/generated/compile.h || true
+          for opt in CONFIG_KSU CONFIG_KSU_HOOK_TRACEPOINT CONFIG_KSU_SUSFS CONFIG_KSU_HOOK_SUSFS_INLINE; do
+            if grep -q "^${opt}=" out/.config; then
+              echo "$opt: $(grep "^${opt}=" out/.config | head -n1)"
+            else
+              echo "$opt: (disabled)"
+            fi
+          done
+
+      - name: Build dtbs (best effort)
+        continue-on-error: true
+        working-directory: kernel
+        run: |
+          make -j"$(nproc)" O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            KCFLAGS="-Wno-error=unknown-warning-option" \
+            dtbs
+
+      - name: Collect artifacts
+        working-directory: kernel
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/artifacts/dtb"
+          cp out/arch/arm64/boot/Image "$GITHUB_WORKSPACE/artifacts/Image"
+          cp out/System.map "$GITHUB_WORKSPACE/artifacts/System.map"
+          cp out/.config "$GITHUB_WORKSPACE/artifacts/kernel.config"
+          cp out/drivers/kernelsu/preinit/runner.elf "$GITHUB_WORKSPACE/artifacts/preinit-runner.elf"
+          find out/arch/arm64/boot/dts -type f \( -name '*.dtb' -o -name '*.dtbo' \) \
+            -exec cp -v {} "$GITHUB_WORKSPACE/artifacts/dtb/" \; || true
+          (cd "$GITHUB_WORKSPACE/artifacts" && sha256sum Image System.map kernel.config preinit-runner.elf > sha256sum.txt)
+          ls -lh "$GITHUB_WORKSPACE/artifacts" "$GITHUB_WORKSPACE/artifacts/dtb"
+
+      - name: Upload kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BUILD_TAG }}
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload FinaSU Manager
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BUILD_TAG }}-manager
+          path: manager/FinaSU-manager.apk
+          if-no-files-found: error
+          retention-days: 30
