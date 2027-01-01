@@ -19,6 +19,11 @@ Applies idempotent fixes on top of FinaSU v2.3.0:
      whereas Inline invokes it BEFORE with new ruid in arg1).
    - Call ksu_mark_task(current, true) for root-allowed UIDs in
      ksu_handle_susfs_setresuid() when not using SUSFS Inline.
+5. kernel/supercall/supercall.c:
+   Forward SUSFS_MAGIC (0xFAFAFAFA) reboot supercalls from the Tracepoint
+   reboot kprobe to ksu_handle_sys_reboot() via task_work (process context),
+   so FinaSU Manager and ksud can talk to the built-in SUSFS driver without
+   requiring an inline hook in kernel/reboot.c.
 
 Usage:
     python3 finasu_a17_compat.py --finasu /path/to/FinaSU
@@ -225,6 +230,90 @@ def patch_setuid_hook(finasu: Path):
             raise SystemExit(f"[compat] {needle} missing after patching {path}")
 
 
+def patch_supercall(finasu: Path):
+    path = finasu / "kernel" / "supercall" / "supercall.c"
+
+    replacements = [
+        (
+            '#include "klog.h" // IWYU pragma: keep\n',
+            '#include "klog.h" // IWYU pragma: keep\n'
+            '#ifdef CONFIG_KSU_SUSFS\n'
+            '#include <linux/cred.h>\n'
+            '#include <linux/susfs_def.h>\n'
+            'extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n'
+            '#endif\n',
+        ),
+        (
+            "struct ksu_install_fd_tw {\n"
+            "    struct callback_head cb;\n"
+            "    int __user *outp;\n"
+            "};\n",
+            "struct ksu_install_fd_tw {\n"
+            "    struct callback_head cb;\n"
+            "    int __user *outp;\n"
+            "};\n"
+            "\n"
+            "#if defined(CONFIG_KSU_SUSFS) && !defined(CONFIG_KSU_HOOK_SUSFS_INLINE)\n"
+            "struct ksu_susfs_tw {\n"
+            "    struct callback_head cb;\n"
+            "    int magic1;\n"
+            "    int magic2;\n"
+            "    unsigned int cmd;\n"
+            "    void __user *arg;\n"
+            "};\n"
+            "\n"
+            "static void ksu_susfs_tw_func(struct callback_head *cb)\n"
+            "{\n"
+            "    struct ksu_susfs_tw *tw = container_of(cb, struct ksu_susfs_tw, cb);\n"
+            "    ksu_handle_sys_reboot(tw->magic1, tw->magic2, tw->cmd, &tw->arg);\n"
+            "    kfree(tw);\n"
+            "}\n"
+            "#endif\n",
+        ),
+        (
+            "        if (task_work_add(current, &tw->cb, TWA_RESUME)) {\n"
+            "            kfree(tw);\n"
+            "            pr_warn(\"install fd add task_work failed\\n\");\n"
+            "        }\n"
+            "    }\n"
+            "\n"
+            "    return 0;\n",
+            "        if (task_work_add(current, &tw->cb, TWA_RESUME)) {\n"
+            "            kfree(tw);\n"
+            "            pr_warn(\"install fd add task_work failed\\n\");\n"
+            "        }\n"
+            "    }\n"
+            "#ifdef CONFIG_KSU_SUSFS\n"
+            "    else if (magic1 == KSU_INSTALL_MAGIC1 && magic2 == SUSFS_MAGIC && current_uid().val == 0) {\n"
+            "        struct ksu_susfs_tw *tw;\n"
+            "\n"
+            "        tw = kzalloc(sizeof(*tw), GFP_ATOMIC);\n"
+            "        if (!tw)\n"
+            "            return 0;\n"
+            "\n"
+            "        tw->magic1 = magic1;\n"
+            "        tw->magic2 = magic2;\n"
+            "        tw->cmd = (unsigned int)PT_REGS_PARM3(real_regs);\n"
+            "        tw->arg = (void __user *)PT_REGS_SYSCALL_PARM4(real_regs);\n"
+            "        tw->cb.func = ksu_susfs_tw_func;\n"
+            "\n"
+            "        if (task_work_add(current, &tw->cb, TWA_RESUME)) {\n"
+            "            kfree(tw);\n"
+            "            pr_warn(\"susfs supercall add task_work failed\\n\");\n"
+            "        }\n"
+            "    }\n"
+            "#endif\n"
+            "\n"
+            "    return 0;\n",
+        ),
+    ]
+    patch(path, replacements)
+
+    final = path.read_text(encoding="utf-8")
+    if "ksu_susfs_tw_func" not in final:
+        raise SystemExit(f"[compat] ksu_susfs_tw_func missing after patching {path}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--finasu", type=Path, required=True, help="FinaSU checkout")
@@ -236,6 +325,7 @@ def main():
     patch_syscall_hook_manager(args.finasu)
     patch_selinux_rules(args.finasu)
     patch_setuid_hook(args.finasu)
+    patch_supercall(args.finasu)
     return 0
 
 

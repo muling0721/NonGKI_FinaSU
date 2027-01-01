@@ -28,10 +28,20 @@ on:
         required: false
         type: string
         default: ''
+      finasu_ref:
+        description: 'FinaSU 版本（latest 自动拉取最新正式版，也可填 tag/分支名）'
+        required: false
+        type: string
+        default: 'latest'
+      nomount_ref:
+        description: 'NoMount 版本（latest 自动拉取最新 tag，或填 dev / 具体 tag）'
+        required: false
+        type: string
+        default: 'latest'
 
       # ==================== 功能与优化开关 ====================
       use_nomount:
-        description: '内建 NoMount v2.4.1 (VFS 路径注入，对接 FinaSU Folk Mount)'
+        description: '内建 NoMount (VFS 路径注入，对接 FinaSU Folk Mount)'
         required: true
         type: boolean
         default: true
@@ -78,11 +88,9 @@ on:
 
 env:
   KERNEL_REPO: 'muling0721/kernel_oneplus_sm8250_A17'
+  FINASU_REPO: 'LyraVoid/FinaSU'
   FINASU_URL: 'https://github.com/LyraVoid/FinaSU.git'
-  FINASU_REF: 'v2.3.0'
-  FINASU_MANAGER_URL: 'https://github.com/LyraVoid/FinaSU/releases/download/v2.3.0/FinaSU_v2.3.0_33493-release.apk'
   NOMOUNT_URL: 'https://github.com/maxsteeel/nomount.git'
-  NOMOUNT_REF: 'v2.4.1'
   AK3_URL: 'https://github.com/osm0sis/AnyKernel3.git'
   AK3_BRANCH: 'master'
   KERNEL_RELEASE: '4.19.325-MuLing-perf+'
@@ -104,7 +112,9 @@ jobs:
       - name: ⏰ Checkout workflow repository
         uses: actions/checkout@v4
 
-      - name: 🧭 Resolve build matrix & feature flags
+      - name: 🧭 Resolve latest versions & build flags
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           KSU_ENABLED="true"
           SUSFS_ENABLED="false"
@@ -133,9 +143,43 @@ jobs:
             KERNEL_BRANCH="$DEFAULT_BRANCH"
           fi
 
+          # Auto-resolve latest FinaSU release tag & Manager APK URL
+          FINASU_REF="${{ inputs.finasu_ref }}"
+          FINASU_MANAGER_URL=""
+          if [[ "$KSU_ENABLED" == "true" ]]; then
+            if [[ -z "$FINASU_REF" || "$FINASU_REF" == "latest" ]]; then
+              REL_JSON=$(curl -sSL --fail \
+                -H "Accept: application/vnd.github+json" \
+                ${GH_TOKEN:+-H "Authorization: Bearer $GH_TOKEN"} \
+                "https://api.github.com/repos/${{ env.FINASU_REPO }}/releases/latest")
+            else
+              REL_JSON=$(curl -sSL \
+                -H "Accept: application/vnd.github+json" \
+                ${GH_TOKEN:+-H "Authorization: Bearer $GH_TOKEN"} \
+                "https://api.github.com/repos/${{ env.FINASU_REPO }}/releases/tags/${FINASU_REF}" || true)
+              if ! echo "$REL_JSON" | grep -q '"assets"'; then
+                REL_JSON=$(curl -sSL --fail \
+                  -H "Accept: application/vnd.github+json" \
+                  ${GH_TOKEN:+-H "Authorization: Bearer $GH_TOKEN"} \
+                  "https://api.github.com/repos/${{ env.FINASU_REPO }}/releases/latest")
+              fi
+            fi
+
+            RESOLVED_TAG=$(python3 -c 'import sys,json; print(json.load(sys.stdin).get("tag_name",""))' <<< "$REL_JSON")
+            FINASU_MANAGER_URL=$(python3 -c 'import sys, json; d = json.load(sys.stdin); a = [x for x in d.get("assets", []) if x.get("name", "").endswith(".apk")]; r = [x for x in a if "release" in x.get("name", "").lower()]; print((r or a)[0].get("browser_download_url", "") if (r or a) else "")' <<< "$REL_JSON")
+
+            if [[ -z "$FINASU_REF" || "$FINASU_REF" == "latest" ]]; then
+              FINASU_REF="$RESOLVED_TAG"
+            fi
+            test -n "$FINASU_REF"
+            test -n "$FINASU_MANAGER_URL"
+            echo "[+] Resolved FinaSU ref: $FINASU_REF"
+            echo "[+] Resolved FinaSU Manager APK: $FINASU_MANAGER_URL"
+          fi
+
           TAG="lemonades-a17-${KERNEL_BRANCH}"
           if [[ "$KSU_ENABLED" == "true" ]]; then
-            TAG="${TAG}-finasu-${{ env.FINASU_REF }}"
+            TAG="${TAG}-finasu-${FINASU_REF}"
             [[ "$SUSFS_ENABLED" == "true" ]] && TAG="${TAG}-susfs"
           else
             TAG="${TAG}-noksu"
@@ -149,13 +193,11 @@ jobs:
             echo "KSU_ENABLED=$KSU_ENABLED"
             echo "SUSFS_ENABLED=$SUSFS_ENABLED"
             echo "KERNEL_BRANCH=$KERNEL_BRANCH"
+            echo "FINASU_REF=$FINASU_REF"
+            echo "FINASU_MANAGER_URL=$FINASU_MANAGER_URL"
             echo "BUILD_TAG=$TAG"
             echo "AK3_ZIP=${TAG}-AnyKernel3.zip"
           } >> "$GITHUB_ENV"
-
-          echo "Mode: ${{ inputs.ksu_mode }}"
-          echo "Kernel branch: $KERNEL_BRANCH"
-          echo "Build tag: $TAG"
 
       - name: 📥 Checkout kernel source
         run: |
@@ -218,12 +260,24 @@ jobs:
             echo "KSU_SECOND_SIGNATURE_RELEASE=1"
           } >> "$GITHUB_ENV"
 
-      - name: 🪝 Hook NoMount ${{ env.NOMOUNT_REF }} (Built-In)
+      - name: 🪝 Hook NoMount (Built-In, full history for commit count)
         if: ${{ inputs.use_nomount }}
         working-directory: kernel
         run: |
-          git clone --depth 1 -b "${{ env.NOMOUNT_REF }}" "${{ env.NOMOUNT_URL }}" NoMount
-          ln -sfn "$(realpath --relative-to=fs "$PWD/NoMount/kernel/src")" fs/nomount
+          # Full clone (no --depth 1) so NOMOUNT_COMMIT_COUNT shows the real commit count, e.g. 24 (900)
+          git clone "${{ env.NOMOUNT_URL }}" NoMount
+          cd NoMount
+          git fetch --all --tags --quiet
+          NM_REF="${{ inputs.nomount_ref }}"
+          if [[ -z "$NM_REF" || "$NM_REF" == "latest" ]]; then
+            NM_REF=$(git tag --list 'v*' --sort=-v:refname | head -n 1)
+          fi
+          git checkout "$NM_REF"
+          echo "[+] NoMount checked out: $NM_REF (commits: $(git rev-list --count HEAD))"
+          echo "NOMOUNT_RESOLVED=$NM_REF" >> "$GITHUB_ENV"
+          cd ..
+
+          ln -sf ../NoMount/kernel/src fs/nomount
           grep -q 'nomount' fs/Makefile || \
             printf '\nobj-$(CONFIG_NOMOUNT) += nomount/\n' >> fs/Makefile
           if ! grep -q 'source "fs/nomount/Kconfig"' fs/Kconfig; then
@@ -397,16 +451,6 @@ jobs:
           echo "[+] Kernel banner:"
           grep -a -m1 -o 'Linux version [^[:cntrl:]]*' out/arch/arm64/boot/Image || true
 
-      - name: 📦 Build dtbs (only when uploading all artifacts)
-        if: ${{ inputs.artifact_upload_mode != '仅上传 AnyKernel3.zip' }}
-        continue-on-error: true
-        working-directory: kernel
-        run: |
-          make -j"$(nproc)" O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
-            CLANG_TRIPLE=aarch64-linux-gnu- \
-            KCFLAGS="-Wno-unknown-warning-option" \
-            dtbs
-
       - name: 🔩 Pack AnyKernel3 (OnePlus 9R / lemonades)
         run: |
           git clone --depth 1 -b "${{ env.AK3_BRANCH }}" "${{ env.AK3_URL }}" AnyKernel3
@@ -430,14 +474,11 @@ jobs:
         if: ${{ inputs.artifact_upload_mode != '仅上传 AnyKernel3.zip' }}
         working-directory: kernel
         run: |
-          mkdir -p "$GITHUB_WORKSPACE/artifacts/dtb"
           cp out/arch/arm64/boot/Image "$GITHUB_WORKSPACE/artifacts/Image"
           cp out/System.map "$GITHUB_WORKSPACE/artifacts/System.map"
           cp out/.config "$GITHUB_WORKSPACE/artifacts/kernel.config"
           [[ -f out/drivers/kernelsu/preinit/runner.elf ]] && \
             cp out/drivers/kernelsu/preinit/runner.elf "$GITHUB_WORKSPACE/artifacts/preinit-runner.elf" || true
-          find out/arch/arm64/boot/dts -type f \( -name '*.dtb' -o -name '*.dtbo' \) \
-            -exec cp -v {} "$GITHUB_WORKSPACE/artifacts/dtb/" \; || true
           (cd "$GITHUB_WORKSPACE/artifacts" && sha256sum "${{ env.AK3_ZIP }}" Image System.map kernel.config > sha256sum.txt)
 
       - name: ⬆️ Upload kernel artifacts
@@ -466,9 +507,9 @@ jobs:
           body: |
             OnePlus 9R (`lemonades`) HyperOS 4 / Android 17 Custom Kernel
 
-            - 模式：`${{ inputs.ksu_mode }}`
+            - 模式：`${{ inputs.ksu_mode }}`（FinaSU `${{ env.FINASU_REF }}`）
             - 分支：`${{ env.KERNEL_BRANCH }}` / 配置：`${{ inputs.defconfig }}`
-            - NoMount (`v2.4.1`)：`${{ inputs.use_nomount }}`
+            - NoMount：`${{ inputs.use_nomount }}`（`${{ env.NOMOUNT_RESOLVED }}`）
             - 网络增强 (BBR/FQ/IPSet/CIFS)：`${{ inputs.use_net_enhance }}`
             - ZRAM 增强 (Writeback/Dedup/ZSTD/LZ4HC)：`${{ inputs.use_zram_opt }}`
             - Re-Kernel：`${{ inputs.use_rekernel }}`
