@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
-"""OnePlus 9R (SM8250 / Linux 4.19.325) compatibility fix for FinaSU v2.3.0.
+"""OnePlus 9R (SM8250 / Linux 4.19.325) compatibility fixes for FinaSU v2.3.0.
 
-FinaSU v2.3.0 already ships the 4.19 compatibility layer
-(kernel/compat/legacy.mk).  The only upstream omission that still has to be
-patched for this kernel is the ARM64 block-mapping check in
-kernel/hook/arm64/patch_memory.c:
-
-    On 4.19 there is no pud_leaf()/pmd_leaf(), only pud_sect()/pmd_sect().
-    A 2MB/1GB section descriptor is rejected by pud_bad()/pmd_bad(), so the
-    page-table walk fails for .rodata (which contains sys_call_table) when it
-    is mapped in a block entry and the syscall hook cannot be installed.
-
-The edit is idempotent and fails loudly when the anchor moves, so a FinaSU
-version bump cannot silently produce a broken kernel.
+Applies idempotent fixes on top of FinaSU v2.3.0:
+1. kernel/hook/arm64/patch_memory.c:
+   Add 4.19 ARM64 pud_sect()/pmd_sect() block-mapping checks before
+   pud_bad()/pmd_bad() reject 2MB/1GB section descriptors covering .rodata.
+2. kernel/hook/syscall_hook_manager.c:
+   Keep __NR_setresuid registered in Tracepoint mode even when
+   CONFIG_KSU_SUSFS=y (only skip when CONFIG_KSU_HOOK_SUSFS_INLINE=y),
+   because non-inline SUSFS kernels do not call ksu_handle_setresuid() from
+   kernel/sys.c.
+3. kernel/selinux/rules.c:
+   Call susfs_set_batch_sid() in the KSU_LEGACY_SELINUX (4.19) branch of
+   apply_kernelsu_rules() so susfs_zygote_sid is populated at boot.
+4. kernel/hook/setuid_hook.c:
+   - Fix old_uid/new_uid mapping for Tracepoint + SUSFS (Tracepoint invokes
+     ksu_handle_setresuid(old_uid, new_uid, new_uid) AFTER setresuid(),
+     whereas Inline invokes it BEFORE with new ruid in arg1).
+   - Call ksu_mark_task(current, true) for root-allowed UIDs in
+     ksu_handle_susfs_setresuid() when not using SUSFS Inline.
 
 Usage:
     python3 finasu_a17_compat.py --finasu /path/to/FinaSU
@@ -43,14 +49,11 @@ def patch_memory(finasu: Path):
     path = finasu / "kernel" / "hook" / "arm64" / "patch_memory.c"
 
     replacements = [
-        # Make sure LINUX_VERSION_CODE is visible even if no transitive header
-        # happens to pull <linux/version.h> in.
         (
             '#include "asm-generic/fixmap.h"\n',
             '#include "asm-generic/fixmap.h"\n'
             '#include <linux/version.h>\n',
         ),
-        # 1GB block mapping (PUD section) before pud_bad() rejects it.
         (
             "    pud = pud_offset(p4d, addr);\n"
             "    if (pud_none(*pud) || pud_bad(*pud))\n"
@@ -72,7 +75,6 @@ def patch_memory(finasu: Path):
             "    if (pud_none(*pud) || pud_bad(*pud))\n"
             "        goto fail;\n",
         ),
-        # 2MB block mapping (PMD section) before pmd_bad() rejects it.
         (
             "    pmd = pmd_offset(pud, addr);\n"
             "#if defined(pmd_leaf)\n"
@@ -99,9 +101,126 @@ def patch_memory(finasu: Path):
     ]
     patch(path, replacements)
 
-    # Sanity: both section checks must be present in the final file.
     final = path.read_text(encoding="utf-8")
     for needle in ("pud_sect(*pud)", "pmd_sect(*pmd)"):
+        if needle not in final:
+            raise SystemExit(f"[compat] {needle} missing after patching {path}")
+
+
+def patch_syscall_hook_manager(finasu: Path):
+    path = finasu / "kernel" / "hook" / "syscall_hook_manager.c"
+
+    replacements = [
+        (
+            "#ifndef CONFIG_KSU_SUSFS\n"
+            "    err = ksu_register_syscall_hook(__NR_setresuid, ksu_hook_setresuid);\n"
+            "    if (err)\n"
+            "        ret = err;\n"
+            "#endif\n",
+            "#ifndef CONFIG_KSU_HOOK_SUSFS_INLINE\n"
+            "    err = ksu_register_syscall_hook(__NR_setresuid, ksu_hook_setresuid);\n"
+            "    if (err)\n"
+            "        ret = err;\n"
+            "#endif\n",
+        ),
+        (
+            "#ifndef CONFIG_KSU_SUSFS\n"
+            "    ksu_unregister_syscall_hook(__NR_setresuid);\n"
+            "#endif\n",
+            "#ifndef CONFIG_KSU_HOOK_SUSFS_INLINE\n"
+            "    ksu_unregister_syscall_hook(__NR_setresuid);\n"
+            "#endif\n",
+        ),
+    ]
+    patch(path, replacements)
+
+
+def patch_selinux_rules(finasu: Path):
+    path = finasu / "kernel" / "selinux" / "rules.c"
+
+    replacements = [
+        (
+            "#ifdef KSU_LEGACY_SELINUX\n"
+            "    if (!ret)\n"
+            "        reset_avc_cache(ksu_legacy_policy_install(&transaction));\n"
+            "    ksu_legacy_policy_end(&transaction);\n"
+            "#else\n",
+            "#ifdef KSU_LEGACY_SELINUX\n"
+            "    if (!ret)\n"
+            "        reset_avc_cache(ksu_legacy_policy_install(&transaction));\n"
+            "    ksu_legacy_policy_end(&transaction);\n"
+            "#ifdef CONFIG_KSU_SUSFS\n"
+            "    if (!ret)\n"
+            "        susfs_set_batch_sid();\n"
+            "#endif\n"
+            "#else\n",
+        ),
+    ]
+    patch(path, replacements)
+
+
+def patch_setuid_hook(finasu: Path):
+    path = finasu / "kernel" / "hook" / "setuid_hook.c"
+
+    replacements = [
+        (
+            "    if (ksu_is_allow_uid_for_current(new_uid)) {\n"
+            "        if (current->seccomp.mode == SECCOMP_MODE_FILTER && current->seccomp.filter) {\n"
+            "            spin_lock_irq(&current->sighand->siglock);\n"
+            "            ksu_seccomp_allow_cache(current->seccomp.filter, __NR_reboot);\n"
+            "            spin_unlock_irq(&current->sighand->siglock);\n"
+            "        }\n"
+            "        return;\n"
+            "    }\n",
+            "    if (ksu_is_allow_uid_for_current(new_uid)) {\n"
+            "        if (current->seccomp.mode == SECCOMP_MODE_FILTER && current->seccomp.filter) {\n"
+            "            spin_lock_irq(&current->sighand->siglock);\n"
+            "            ksu_seccomp_allow_cache(current->seccomp.filter, __NR_reboot);\n"
+            "            spin_unlock_irq(&current->sighand->siglock);\n"
+            "        }\n"
+            "#ifndef CONFIG_KSU_HOOK_SUSFS_INLINE\n"
+            "        ksu_mark_task(current, true);\n"
+            "#endif\n"
+            "        return;\n"
+            "    }\n",
+        ),
+        (
+            "#ifdef CONFIG_KSU_SUSFS\n"
+            "    uid_t old_uid = current_uid().val;\n"
+            "\n"
+            "    if (susfs_is_current_zygote_domain())\n"
+            "        ksu_handle_susfs_setresuid(old_uid, ruid, false);\n"
+            "    else if (susfs_is_current_zygote_next_domain())\n"
+            "        ksu_handle_susfs_setresuid(old_uid, ruid, true);\n"
+            "    else\n"
+            "        return 0;\n"
+            "\n"
+            "    ksu_uts_view_on_setresuid(old_uid, ruid);\n"
+            "    return 0;\n",
+            "#ifdef CONFIG_KSU_SUSFS\n"
+            "#ifdef CONFIG_KSU_HOOK_SUSFS_INLINE\n"
+            "    uid_t old_uid = current_uid().val;\n"
+            "    uid_t new_uid = ruid;\n"
+            "#else\n"
+            "    uid_t old_uid = ruid;\n"
+            "    uid_t new_uid = euid;\n"
+            "#endif\n"
+            "\n"
+            "    if (susfs_is_current_zygote_domain())\n"
+            "        ksu_handle_susfs_setresuid(old_uid, new_uid, false);\n"
+            "    else if (susfs_is_current_zygote_next_domain())\n"
+            "        ksu_handle_susfs_setresuid(old_uid, new_uid, true);\n"
+            "    else\n"
+            "        return 0;\n"
+            "\n"
+            "    ksu_uts_view_on_setresuid(old_uid, new_uid);\n"
+            "    return 0;\n",
+        ),
+    ]
+    patch(path, replacements)
+
+    final = path.read_text(encoding="utf-8")
+    for needle in ("uid_t new_uid = euid;", "#ifndef CONFIG_KSU_HOOK_SUSFS_INLINE"):
         if needle not in final:
             raise SystemExit(f"[compat] {needle} missing after patching {path}")
 
@@ -114,6 +233,9 @@ def main():
         print(f"[compat] not a FinaSU checkout: {args.finasu}", file=sys.stderr)
         return 1
     patch_memory(args.finasu)
+    patch_syscall_hook_manager(args.finasu)
+    patch_selinux_rules(args.finasu)
+    patch_setuid_hook(args.finasu)
     return 0
 
 
