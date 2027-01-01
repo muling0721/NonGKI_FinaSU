@@ -1,0 +1,478 @@
+name: OnePlus 9R (HyperOS 4 / A17) 自定义内核构建
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      ksu_mode:
+        description: 'FinaSU / SUSFS 模式'
+        required: true
+        type: choice
+        options:
+          - 'FinaSU + SUSFS'
+          - '仅 FinaSU（禁用 SUSFS）'
+          - '纯净无 Root（禁用 KSU）'
+        default: 'FinaSU + SUSFS'
+      defconfig:
+        description: '内核配置 (arch/arm64/configs 下的路径)'
+        required: true
+        type: choice
+        options:
+          - 'vendor/wcedla_a17_defconfig'
+          - 'vendor/le2100_stock_defconfig'
+        default: 'vendor/wcedla_a17_defconfig'
+      kernel_branch_override:
+        description: '自定义内核分支（留空则按模式自动选择 enforcing-susfs / enforcing）'
+        required: false
+        type: string
+        default: ''
+
+      # ==================== 功能与优化开关 ====================
+      use_nomount:
+        description: '内建 NoMount v2.4.1 (VFS 路径注入，对接 FinaSU Folk Mount)'
+        required: true
+        type: boolean
+        default: true
+      use_net_enhance:
+        description: '启用网络增强 (TCP BBR + FQ/FQ_CoDel + IPSet + CIFS)'
+        required: true
+        type: boolean
+        default: true
+      use_zram_opt:
+        description: '启用 ZRAM 增强 (Writeback + Dedup + LZ4/LZ4HC/ZSTD)'
+        required: true
+        type: boolean
+        default: true
+      use_rekernel:
+        description: '启用 Re-Kernel 墓碑驱动（实验性）'
+        required: false
+        type: boolean
+        default: false
+      enable_ftrace_syscalls:
+        description: '启用 CONFIG_FTRACE_SYSCALLS（默认关闭以减少系统调用追踪开销）'
+        required: false
+        type: boolean
+        default: false
+      use_ccache:
+        description: '启用 ccache 加速重复构建'
+        required: false
+        type: boolean
+        default: true
+
+      # ==================== 打包与产物选项 ====================
+      artifact_upload_mode:
+        description: '构建产物上传模式'
+        required: true
+        type: choice
+        options:
+          - '仅上传 AnyKernel3.zip'
+          - '上传全部（AK3 + 裸 Image + config + dtb）'
+        default: '仅上传 AnyKernel3.zip'
+      publish_release:
+        description: '构建完成后自动发布 GitHub Release'
+        required: false
+        type: boolean
+        default: false
+
+env:
+  KERNEL_REPO: 'muling0721/kernel_oneplus_sm8250_A17'
+  FINASU_URL: 'https://github.com/LyraVoid/FinaSU.git'
+  FINASU_REF: 'v2.3.0'
+  FINASU_MANAGER_URL: 'https://github.com/LyraVoid/FinaSU/releases/download/v2.3.0/FinaSU_v2.3.0_33493-release.apk'
+  NOMOUNT_URL: 'https://github.com/maxsteeel/nomount.git'
+  NOMOUNT_REF: 'v2.4.1'
+  AK3_URL: 'https://github.com/osm0sis/AnyKernel3.git'
+  AK3_BRANCH: 'master'
+  KERNEL_RELEASE: '4.19.325-MuLing-perf+'
+  KBUILD_BUILD_USER: 'MuLing'
+  KBUILD_BUILD_HOST: 'OnePlus9R'
+  KBUILD_BUILD_VERSION: '1'
+
+jobs:
+  build:
+    name: OnePlus 9R (lemonades) - HyperOS 4 / A17 Custom
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      CCACHE_COMPILERCHECK: '%compiler% -dumpmachine; %compiler% -dumpversion'
+      CCACHE_NOHASHDIR: 'true'
+      CCACHE_HARDLINK: 'true'
+
+    steps:
+      - name: ⏰ Checkout workflow repository
+        uses: actions/checkout@v4
+
+      - name: 🧭 Resolve build matrix & feature flags
+        run: |
+          KSU_ENABLED="true"
+          SUSFS_ENABLED="false"
+          DEFAULT_BRANCH="enforcing"
+
+          case "${{ inputs.ksu_mode }}" in
+            'FinaSU + SUSFS')
+              KSU_ENABLED="true"
+              SUSFS_ENABLED="true"
+              DEFAULT_BRANCH="enforcing-susfs"
+              ;;
+            '仅 FinaSU（禁用 SUSFS）')
+              KSU_ENABLED="true"
+              SUSFS_ENABLED="false"
+              DEFAULT_BRANCH="enforcing"
+              ;;
+            '纯净无 Root（禁用 KSU）')
+              KSU_ENABLED="false"
+              SUSFS_ENABLED="false"
+              DEFAULT_BRANCH="enforcing"
+              ;;
+          esac
+
+          KERNEL_BRANCH="${{ inputs.kernel_branch_override }}"
+          if [[ -z "$KERNEL_BRANCH" ]]; then
+            KERNEL_BRANCH="$DEFAULT_BRANCH"
+          fi
+
+          TAG="lemonades-a17-${KERNEL_BRANCH}"
+          if [[ "$KSU_ENABLED" == "true" ]]; then
+            TAG="${TAG}-finasu-${{ env.FINASU_REF }}"
+            [[ "$SUSFS_ENABLED" == "true" ]] && TAG="${TAG}-susfs"
+          else
+            TAG="${TAG}-noksu"
+          fi
+          [[ "${{ inputs.use_nomount }}" == "true" ]] && TAG="${TAG}-nomount"
+          [[ "${{ inputs.use_net_enhance }}" == "true" ]] && TAG="${TAG}-bbr"
+          [[ "${{ inputs.use_zram_opt }}" == "true" ]] && TAG="${TAG}-zram"
+          [[ "${{ inputs.use_rekernel }}" == "true" ]] && TAG="${TAG}-rekernel"
+
+          {
+            echo "KSU_ENABLED=$KSU_ENABLED"
+            echo "SUSFS_ENABLED=$SUSFS_ENABLED"
+            echo "KERNEL_BRANCH=$KERNEL_BRANCH"
+            echo "BUILD_TAG=$TAG"
+            echo "AK3_ZIP=${TAG}-AnyKernel3.zip"
+          } >> "$GITHUB_ENV"
+
+          echo "Mode: ${{ inputs.ksu_mode }}"
+          echo "Kernel branch: $KERNEL_BRANCH"
+          echo "Build tag: $TAG"
+
+      - name: 📥 Checkout kernel source
+        run: |
+          git clone --depth 1 -b "${{ env.KERNEL_BRANCH }}" \
+            "https://github.com/${{ env.KERNEL_REPO }}.git" kernel
+
+      - name: 🛠️ Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            flex bison bc cpio libssl-dev libelf-dev rsync lz4 xz-utils python3 perl zip unzip ccache
+
+      - name: ⚡ Setup ccache
+        if: ${{ inputs.use_ccache }}
+        uses: hendrikmuhs/ccache-action@v1.2.22
+        with:
+          key: op9r-a17-${{ env.KERNEL_BRANCH }}-${{ inputs.defconfig }}
+          max-size: 2G
+
+      - name: 🔧 Fetch Clang r416183b (Clang 12) toolchain
+        run: |
+          git clone --depth=1 -b lineage-20.0 \
+            https://github.com/LineageOS/android_prebuilts_clang_kernel_linux-x86_clang-r416183b.git \
+            "$RUNNER_TOOL_CACHE/clang-r416183b"
+          "$RUNNER_TOOL_CACHE/clang-r416183b/bin/clang" --version
+          echo "$RUNNER_TOOL_CACHE/clang-r416183b/bin" >> "$GITHUB_PATH"
+
+      - name: 🧩 Fetch & hook FinaSU ${{ env.FINASU_REF }}
+        if: ${{ env.KSU_ENABLED == 'true' }}
+        run: |
+          git clone -b "${{ env.FINASU_REF }}" --single-branch \
+            "${{ env.FINASU_URL }}" FinaSU
+          cd kernel
+          "$GITHUB_WORKSPACE/FinaSU/kernel/setup.sh" --dir "$GITHUB_WORKSPACE/FinaSU"
+          test -L drivers/kernelsu
+          test -f drivers/kernelsu/Kbuild
+
+      - name: 🩹 Apply OnePlus 9R 4.19 FinaSU compatibility fixes
+        if: ${{ env.KSU_ENABLED == 'true' }}
+        run: |
+          python3 "$GITHUB_WORKSPACE/.github/scripts/finasu_a17_compat.py" \
+            --finasu "$GITHUB_WORKSPACE/FinaSU"
+
+      - name: 📦 Fetch FinaSU Manager & align signature slot
+        if: ${{ env.KSU_ENABLED == 'true' }}
+        run: |
+          mkdir -p manager
+          curl -sSL --fail --retry 3 -o manager/FinaSU-manager.apk "${{ env.FINASU_MANAGER_URL }}"
+          test -s manager/FinaSU-manager.apk
+
+          CERT_INFO=$(python3 "$GITHUB_WORKSPACE/.github/scripts/extract_manager_cert.py" manager/FinaSU-manager.apk | head -n1)
+          CERT_SIZE=$(echo "$CERT_INFO" | awk '{print $1}')
+          CERT_HASH=$(echo "$CERT_INFO" | awk '{print $2}')
+          test -n "$CERT_SIZE"
+          test -n "$CERT_HASH"
+          echo "[+] FinaSU Manager cert: $CERT_SIZE $CERT_HASH"
+          {
+            echo "KSU_EXPECTED_SIZE2=$CERT_SIZE"
+            echo "KSU_EXPECTED_HASH2=$CERT_HASH"
+            echo "KSU_SECOND_SIGNATURE_RELEASE=1"
+          } >> "$GITHUB_ENV"
+
+      - name: 🪝 Hook NoMount ${{ env.NOMOUNT_REF }} (Built-In)
+        if: ${{ inputs.use_nomount }}
+        working-directory: kernel
+        run: |
+          git clone --depth 1 -b "${{ env.NOMOUNT_REF }}" "${{ env.NOMOUNT_URL }}" NoMount
+          ln -sfn "$(realpath --relative-to=fs "$PWD/NoMount/kernel/src")" fs/nomount
+          grep -q 'nomount' fs/Makefile || \
+            printf '\nobj-$(CONFIG_NOMOUNT) += nomount/\n' >> fs/Makefile
+          if ! grep -q 'source "fs/nomount/Kconfig"' fs/Kconfig; then
+            awk '
+              /^endmenu/ { last_match = NR }
+              { lines[NR] = $0 }
+              END {
+                for (i = 1; i <= NR; i++) {
+                  if (i == last_match) print "source \"fs/nomount/Kconfig\""
+                  print lines[i]
+                }
+              }
+            ' fs/Kconfig > fs/Kconfig.tmp && mv fs/Kconfig.tmp fs/Kconfig
+          fi
+          grep -q 'source "fs/nomount/Kconfig"' fs/Kconfig
+          test -f fs/nomount/nomount.c
+
+      - name: 🪦 Hook Re-Kernel driver (optional)
+        if: ${{ inputs.use_rekernel }}
+        working-directory: kernel
+        run: |
+          cp -r "$GITHUB_WORKSPACE/Patches/Rekernel/." ./
+          bash rekernel_patches.sh
+          if [[ -f rekernel_extra.patch ]]; then
+            patch -p1 --batch < rekernel_extra.patch || true
+          fi
+
+      - name: ⚙️ Configure kernel (${{ inputs.defconfig }})
+        working-directory: kernel
+        run: |
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            KERNELRELEASE="${{ env.KERNEL_RELEASE }}" \
+            "${{ inputs.defconfig }}"
+
+          # FinaSU / SUSFS options
+          if [[ "${{ env.KSU_ENABLED }}" == "true" ]]; then
+            ./scripts/config --file out/.config \
+              --enable KPROBES --enable KRETPROBES \
+              --enable KALLSYMS --enable KALLSYMS_ALL \
+              --enable EXT4_FS --enable TRACEPOINTS --enable HAVE_SYSCALL_TRACEPOINTS \
+              --enable FTRACE --enable THREAD_INFO_IN_TASK \
+              --enable KSU --enable KSU_HOOK_TRACEPOINT \
+              --disable KSU_HOOK_SUSFS_INLINE
+
+            if [[ "${{ inputs.enable_ftrace_syscalls }}" == "true" ]]; then
+              ./scripts/config --file out/.config --enable FTRACE_SYSCALLS
+            else
+              ./scripts/config --file out/.config --disable FTRACE_SYSCALLS
+            fi
+
+            if [[ "${{ env.SUSFS_ENABLED }}" == "true" ]]; then
+              ./scripts/config --file out/.config \
+                --enable KSU_SUSFS \
+                --enable KSU_SUSFS_SUS_PATH \
+                --enable KSU_SUSFS_SUS_MOUNT \
+                --enable KSU_SUSFS_SUS_KSTAT \
+                --enable KSU_SUSFS_SPOOF_UNAME \
+                --enable KSU_SUSFS_ENABLE_LOG \
+                --enable KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+                --enable KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+                --enable KSU_SUSFS_OPEN_REDIRECT \
+                --enable KSU_SUSFS_SUS_MAP \
+                --enable KSU_SUSFS_PRIORITY_UID_FILTER
+            else
+              ./scripts/config --file out/.config --disable KSU_SUSFS
+            fi
+          fi
+
+          # NoMount Built-In
+          if [[ "${{ inputs.use_nomount }}" == "true" ]]; then
+            ./scripts/config --file out/.config --enable KEYS --enable NOMOUNT
+          fi
+
+          # Network enhancements (4.19 native BBR + Qdisc + IPSet + CIFS)
+          if [[ "${{ inputs.use_net_enhance }}" == "true" ]]; then
+            ./scripts/config --file out/.config \
+              --enable TCP_CONG_ADVANCED \
+              --enable TCP_CONG_BBR \
+              --enable DEFAULT_BBR \
+              --set-str DEFAULT_TCP_CONG "bbr" \
+              --enable NET_SCH_FQ \
+              --enable NET_SCH_FQ_CODEL \
+              --enable IP_SET \
+              --enable IP_SET_HASH_IP \
+              --enable IP_SET_HASH_NET \
+              --enable CIFS
+          fi
+
+          # ZRAM enhancements (4.19 native algorithms + writeback/dedup)
+          if [[ "${{ inputs.use_zram_opt }}" == "true" ]]; then
+            ./scripts/config --file out/.config \
+              --enable ZRAM \
+              --enable ZRAM_WRITEBACK \
+              --enable ZRAM_DEDUP \
+              --enable CRYPTO_LZO \
+              --enable CRYPTO_LZ4 \
+              --enable CRYPTO_LZ4HC \
+              --enable CRYPTO_ZSTD
+          fi
+
+          # Re-Kernel
+          if [[ "${{ inputs.use_rekernel }}" == "true" ]]; then
+            ./scripts/config --file out/.config --enable REKERNEL --enable REKERNEL_NETWORK
+          fi
+
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            KERNELRELEASE="${{ env.KERNEL_RELEASE }}" \
+            olddefconfig
+
+          # Hard verification of requested features
+          if [[ "${{ env.KSU_ENABLED }}" == "true" ]]; then
+            for opt in CONFIG_KSU CONFIG_KSU_HOOK_TRACEPOINT CONFIG_KALLSYMS_ALL CONFIG_KPROBES CONFIG_EXT4_FS; do
+              grep -qxF "$opt=y" out/.config || { echo "::error::$opt is not enabled"; exit 1; }
+            done
+            if [[ "${{ env.SUSFS_ENABLED }}" == "true" ]]; then
+              grep -qxF "CONFIG_KSU_SUSFS=y" out/.config || { echo "::error::CONFIG_KSU_SUSFS is not enabled"; exit 1; }
+            fi
+          fi
+          if [[ "${{ inputs.use_nomount }}" == "true" ]]; then
+            grep -qxF "CONFIG_NOMOUNT=y" out/.config || { echo "::error::CONFIG_NOMOUNT is not enabled"; exit 1; }
+          fi
+          if [[ "${{ inputs.use_net_enhance }}" == "true" ]]; then
+            grep -qxF "CONFIG_TCP_CONG_BBR=y" out/.config || { echo "::error::CONFIG_TCP_CONG_BBR is not enabled"; exit 1; }
+          fi
+
+      - name: 📚 Export kernel UAPI headers (preinit runner dependency)
+        if: ${{ env.KSU_ENABLED == 'true' }}
+        working-directory: kernel
+        run: |
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            headers_install
+          test -f out/usr/include/linux/unistd.h
+
+      - name: 🚀 Build kernel Image
+        working-directory: kernel
+        run: |
+          CC_CMD="clang"
+          if [[ "${{ inputs.use_ccache }}" == "true" ]]; then
+            CC_CMD="ccache clang"
+          fi
+
+          KSU_ARGS=()
+          if [[ "${{ env.KSU_ENABLED }}" == "true" ]]; then
+            KSU_ARGS+=(
+              "KSU_REQUIRE_PREINIT=1"
+              "KSU_EXPECTED_SIZE2=${KSU_EXPECTED_SIZE2}"
+              "KSU_EXPECTED_HASH2=${KSU_EXPECTED_HASH2}"
+              "KSU_SECOND_SIGNATURE_RELEASE=1"
+            )
+          fi
+
+          make -j"$(nproc)" O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            CC="$CC_CMD" LD=ld.lld \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            KERNELRELEASE="${{ env.KERNEL_RELEASE }}" \
+            KCFLAGS="-Wno-unknown-warning-option" \
+            "${KSU_ARGS[@]}" \
+            Image
+
+      - name: ✅ Verify build output
+        working-directory: kernel
+        run: |
+          test -f out/arch/arm64/boot/Image
+          if [[ "${{ env.KSU_ENABLED }}" == "true" ]]; then
+            test -f out/drivers/kernelsu/preinit/runner.elf
+            echo "[+] preinit runner: $(stat -c%s out/drivers/kernelsu/preinit/runner.elf) bytes"
+          fi
+          echo "[+] Kernel banner:"
+          grep -a -m1 -o 'Linux version [^[:cntrl:]]*' out/arch/arm64/boot/Image || true
+
+      - name: 📦 Build dtbs (only when uploading all artifacts)
+        if: ${{ inputs.artifact_upload_mode != '仅上传 AnyKernel3.zip' }}
+        continue-on-error: true
+        working-directory: kernel
+        run: |
+          make -j"$(nproc)" O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            KCFLAGS="-Wno-unknown-warning-option" \
+            dtbs
+
+      - name: 🔩 Pack AnyKernel3 (OnePlus 9R / lemonades)
+        run: |
+          git clone --depth 1 -b "${{ env.AK3_BRANCH }}" "${{ env.AK3_URL }}" AnyKernel3
+          cp kernel/out/arch/arm64/boot/Image AnyKernel3/Image
+
+          sed -i 's/^kernel\.string=.*/kernel.string=HyperOS4-A17-MuLing/' AnyKernel3/anykernel.sh
+          sed -i 's/^do\.devicecheck=.*/do.devicecheck=1/' AnyKernel3/anykernel.sh
+          sed -i 's/^device\.name1=.*/device.name1=lemonades/' AnyKernel3/anykernel.sh
+          sed -i 's/^device\.name2=.*/device.name2=OnePlus9R/' AnyKernel3/anykernel.sh
+          sed -i 's/^device\.name3=.*/device.name3=LE2100/' AnyKernel3/anykernel.sh
+          sed -i 's/^device\.name4=.*/device.name4=kebab/' AnyKernel3/anykernel.sh
+          sed -i 's/^device\.name5=.*/device.name5=/' AnyKernel3/anykernel.sh
+          sed -i 's|^block=.*|block=auto;|' AnyKernel3/anykernel.sh
+          sed -i 's|^is_slot_device=.*|is_slot_device=1;|' AnyKernel3/anykernel.sh
+
+          mkdir -p "$GITHUB_WORKSPACE/artifacts"
+          (cd AnyKernel3 && zip -r9 "$GITHUB_WORKSPACE/artifacts/${{ env.AK3_ZIP }}" . -x '*.git*' 'README.md' '*placeholder')
+          ls -lh "$GITHUB_WORKSPACE/artifacts/${{ env.AK3_ZIP }}"
+
+      - name: 📂 Collect extra artifacts (if Upload All)
+        if: ${{ inputs.artifact_upload_mode != '仅上传 AnyKernel3.zip' }}
+        working-directory: kernel
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/artifacts/dtb"
+          cp out/arch/arm64/boot/Image "$GITHUB_WORKSPACE/artifacts/Image"
+          cp out/System.map "$GITHUB_WORKSPACE/artifacts/System.map"
+          cp out/.config "$GITHUB_WORKSPACE/artifacts/kernel.config"
+          [[ -f out/drivers/kernelsu/preinit/runner.elf ]] && \
+            cp out/drivers/kernelsu/preinit/runner.elf "$GITHUB_WORKSPACE/artifacts/preinit-runner.elf" || true
+          find out/arch/arm64/boot/dts -type f \( -name '*.dtb' -o -name '*.dtbo' \) \
+            -exec cp -v {} "$GITHUB_WORKSPACE/artifacts/dtb/" \; || true
+          (cd "$GITHUB_WORKSPACE/artifacts" && sha256sum "${{ env.AK3_ZIP }}" Image System.map kernel.config > sha256sum.txt)
+
+      - name: ⬆️ Upload kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BUILD_TAG }}
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: ⬆️ Upload FinaSU Manager
+        if: ${{ env.KSU_ENABLED == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BUILD_TAG }}-manager
+          path: manager/FinaSU-manager.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 🚀 Publish GitHub Release
+        if: ${{ inputs.publish_release }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: "${{ env.BUILD_TAG }}-${{ github.run_number }}"
+          name: "OnePlus 9R A17 - ${{ env.BUILD_TAG }} (#${{ github.run_number }})"
+          body: |
+            OnePlus 9R (`lemonades`) HyperOS 4 / Android 17 Custom Kernel
+
+            - 模式：`${{ inputs.ksu_mode }}`
+            - 分支：`${{ env.KERNEL_BRANCH }}` / 配置：`${{ inputs.defconfig }}`
+            - NoMount (`v2.4.1`)：`${{ inputs.use_nomount }}`
+            - 网络增强 (BBR/FQ/IPSet/CIFS)：`${{ inputs.use_net_enhance }}`
+            - ZRAM 增强 (Writeback/Dedup/ZSTD/LZ4HC)：`${{ inputs.use_zram_opt }}`
+            - Re-Kernel：`${{ inputs.use_rekernel }}`
+          files: |
+            artifacts/${{ env.AK3_ZIP }}
+            manager/FinaSU-manager.apk
+          fail_on_unmatched_files: false
