@@ -26,7 +26,7 @@ env:
   FINASU_REF: 'v2.3.0'
   FINASU_MANAGER_URL: 'https://github.com/LyraVoid/FinaSU/releases/download/v2.3.0/FinaSU_v2.3.0_33493-release.apk'
   KERNEL_RELEASE: '4.19.325-MuLing-perf+'
-  KBUILD_COMPILE_BY: ''
+  KBUILD_BUILD_USER: 'MuLing'
 
 jobs:
   build:
@@ -34,7 +34,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
-      KBUILD_BUILD_HOST: 'MuLing'
+      KBUILD_BUILD_HOST: 'OnePlus9R'
 
     steps:
       - name: ⏰ Checkout workflow repository
@@ -169,7 +169,7 @@ jobs:
       - name: 🚀 Build kernel Image
         working-directory: kernel
         run: |
-          export KBUILD_BUILD_VERSION="1-$(date -u +%Y%m%d-%H%M%S)"
+          export KBUILD_BUILD_VERSION=1
           make -j"$(nproc)" O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
             CLANG_TRIPLE=aarch64-linux-gnu- \
             KERNELRELEASE="${{ env.KERNEL_RELEASE }}" \
