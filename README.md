@@ -1,6 +1,6 @@
 # NonGKI_FinaSU_OnePlus9R
 
-Automated Non-GKI kernel builds for the OnePlus 9R (`lemonades`), with **FinaSU** (built-in) and **SUSFS** integrated into the kernel.
+Automated Non-GKI kernel builds for the OnePlus 9R (`lemonades`, SM8250), with **FinaSU** (built-in) and **SUSFS** integrated into the Linux 4.19.325 kernel for **HyperOS 4 / Android 17**.
 
 Based on the build flow of [NonGKI_Kernel_Build_2nd](https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd), trimmed down to a single device.
 
@@ -11,42 +11,32 @@ Based on the build flow of [NonGKI_Kernel_Build_2nd](https://github.com/JackA1lt
 | Item | Value |
 | --- | --- |
 | Device | OnePlus 9R (`lemonades`) |
-| Kernel source | [muling0721/kernel_oneplus_sm8250_A17](https://github.com/muling0721/kernel_oneplus_sm8250_A17) (`enforcing-susfs` / `enforcing`) |
-| Kernel version | 4.19.325 |
-| ROM target | LineageOS 22.1 / Android 15 |
-| Root | [FinaSU](https://github.com/LyraVoid/FinaSU) `v1.6.5` (built-in, `CONFIG_KSU=y`) |
+| Kernel source | [muling0721/kernel_oneplus_sm8250_A17](https://github.com/muling0721/kernel_oneplus_sm8250_A17) (`enforcing` / `enforcing-susfs`) |
+| Kernel version | 4.19.325-MuLing-perf+ (`#1 SMP PREEMPT ...`, `MuLing@OnePlus9R`) |
+| ROM target | HyperOS 4 / Android 17 |
+| Root | [FinaSU](https://github.com/LyraVoid/FinaSU) `v2.3.1` (built-in, `CONFIG_KSU=y`, preinit mode) |
 | Hook | Tracepoint |
 | SUSFS | v2.4.0 |
-| Packaging | AnyKernel3 |
-| Defconfig | `vendor/kona-perf_defconfig` |
+| Extra options | NoMount `v2.4.1`, BBR + FQ + IPSet + CIFS, ZRAM writeback |
+| Defconfig | `vendor/muling_a17_defconfig` (default) / `vendor/le2100_stock_defconfig` |
+| Packaging | boot.img repack / AnyKernel3 |
 
-## Usage
+## Workflows
 
-1. Fork this repository (or use it directly).
-2. **Actions** → **Build OnePlus 9R (LineageOS 22.1 A15)** → **Run workflow**.
-3. After a successful run, download `lemonades-lineageos22_a15-*-AnyKernel3.zip` and `FinaSU-manager.apk` from the run's artifacts. Select `release` only if you intend to publish a GitHub Release.
-
-Builds run on GitHub Actions (`ubuntu-24.04`), including the weekly Friday 18:00 UTC build. Scheduled runs do not publish Releases.
+- **OnePlus 9R (HyperOS 4 / A17) 自定义内核构建** — `.github/workflows/build-oneplus9r-hyperos4-a17-custom.yml` (recommended)
+  - Inputs: `ksu_mode` (FinaSU + SUSFS / FinaSU only / stock no-root), `defconfig`, `kernel_branch_override`, `finasu_ref` (`latest` = v2.3.1), `nomount_ref`, `use_nomount`, `use_net_enhance`, `use_zram_opt`, `use_rekernel`, `enable_ftrace_syscalls`, `use_ccache`, `artifact_upload_mode`, `publish_release`
+  - Toolchain: Clang r416183b (LLVM=1 LLVM_IAS=1), `headers_install` before `Image`, `KSU_REQUIRE_PREINIT=1`
+  - Compatibility script: `.github/scripts/finasu_a17_compat.py` (4.19 block-mapping check in `patch_memory.c`, tracepoint registration, SUSFS SID hook, setuid hook uid mapping, SUSFS reboot supercall via `task_work`; automatically skips upstream-fixed hunks on newer FinaSU)
+  - Artifacts: `Image`, `kernel.config`, `preinit-runner.elf`, AnyKernel3 zip, and matching `FinaSU-manager.apk`
+- **Build OnePlus 9R (HyperOS 4 / Android 17) - FinaSU + SUSFS** — `.github/workflows/build-oneplus9r-hyperos4-a17.yml`
+  - Simpler build: inputs `kernel_branch`, `defconfig`, `susfs`; outputs `Image`, `System.map`, `kernel.config`, `preinit-runner.elf`, `dtb/`, `sha256sum.txt`, `FinaSU-manager.apk`
 
 ## Notes
 
 - FinaSU is compiled into the image (`CONFIG_KSU=y`). The manager signing certificate is aligned automatically through `KSU_EXPECTED_SIZE2 / KSU_EXPECTED_HASH2 / KSU_SECOND_SIGNATURE_RELEASE=1`.
-- SUSFS applies the generic 4.19 patch plus [`Patches/OnePlus9R/susfs_fixed.patch`](Patches/OnePlus9R/susfs_fixed.patch).
-- The AnyKernel3 installer checks for `lemonades`. A successful build is not proof that the kernel boots; boot compatibility has not been verified on hardware.
-- When a build fails, rejects and error logs are uploaded as artifacts (`BUILD_DEBUGGER=true`).
+- SUSFS is merged in the `enforcing-susfs` kernel branch (v2.4.0).
+- A successful build is not proof that the kernel boots; verify on hardware before relying on it.
 - Flash at your own risk; back up your boot partition first.
-
-## HyperOS 4 / Android 17 builds
-
-A separate workflow targets [muling0721/kernel_oneplus_sm8250_A17](https://github.com/muling0721/kernel_oneplus_sm8250_A17) (OnePlus 9R / SM8250 / Linux 4.19.325) and leaves the A15 pipeline above untouched:
-
-- Workflow: **Build OnePlus 9R (HyperOS 4 / Android 17) - FinaSU + SUSFS** (`.github/workflows/build-oneplus9r-hyperos4-a17.yml`)
-- FinaSU `v2.3.0` (UAPI 7, ships its own 4.19 compat layer in `kernel/compat/legacy.mk`); the legacy `finasu_selinux_419.patch` / `oneplus9r_compat.py` steps are not used by this workflow
-- Toolchain: Clang r416183b, `KERNELRELEASE=4.19.325-MuLing-perf+`
-- Only required 4.19 fix kept: the `pud_sect()` / `pmd_sect()` block-mapping check in `kernel/hook/arm64/patch_memory.c` (`.github/scripts/finasu_a17_compat.py`)
-- `headers_install` is run before `Image`, and the build passes `KSU_REQUIRE_PREINIT=1` so `preinit/runner.elf` is really produced
-- Inputs: `kernel_branch` (`enforcing` = clean baseline, `enforcing-susfs` = SUSFS v2.4.0 kernel patch merged), `defconfig` (default `vendor/muling_a17_defconfig`), `susfs` (enables `CONFIG_KSU_SUSFS` and sub-options on the Tracepoint backend)
-- Artifacts: `Image`, `System.map`, `kernel.config`, `preinit-runner.elf`, `dtb/`, `sha256sum.txt`, plus the matching `FinaSU-manager.apk`
 
 ## Credits
 
