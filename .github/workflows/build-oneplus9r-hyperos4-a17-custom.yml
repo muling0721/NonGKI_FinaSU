@@ -20,9 +20,9 @@ on:
         required: true
         type: choice
         options:
-          - 'vendor/wcedla_a17_defconfig'
+          - 'vendor/muling_a17_defconfig'
           - 'vendor/le2100_stock_defconfig'
-        default: 'vendor/wcedla_a17_defconfig'
+        default: 'vendor/muling_a17_defconfig'
       kernel_branch_override:
         description: '自定义内核分支（留空则按模式自动选择 enforcing-susfs / enforcing）'
         required: false

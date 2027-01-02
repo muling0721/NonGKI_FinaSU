@@ -45,7 +45,7 @@ A separate workflow targets [muling0721/kernel_oneplus_sm8250_A17](https://githu
 - Toolchain: Clang r416183b, `KERNELRELEASE=4.19.325-MuLing-perf+`
 - Only required 4.19 fix kept: the `pud_sect()` / `pmd_sect()` block-mapping check in `kernel/hook/arm64/patch_memory.c` (`.github/scripts/finasu_a17_compat.py`)
 - `headers_install` is run before `Image`, and the build passes `KSU_REQUIRE_PREINIT=1` so `preinit/runner.elf` is really produced
-- Inputs: `kernel_branch` (`enforcing` = clean baseline, `enforcing-susfs` = SUSFS v2.4.0 kernel patch merged), `defconfig` (default `vendor/wcedla_a17_defconfig`), `susfs` (enables `CONFIG_KSU_SUSFS` and sub-options on the Tracepoint backend)
+- Inputs: `kernel_branch` (`enforcing` = clean baseline, `enforcing-susfs` = SUSFS v2.4.0 kernel patch merged), `defconfig` (default `vendor/muling_a17_defconfig`), `susfs` (enables `CONFIG_KSU_SUSFS` and sub-options on the Tracepoint backend)
 - Artifacts: `Image`, `System.map`, `kernel.config`, `preinit-runner.elf`, `dtb/`, `sha256sum.txt`, plus the matching `FinaSU-manager.apk`
 
 ## Credits

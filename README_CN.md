@@ -47,7 +47,7 @@
 - 工具链：Clang r416183b，`KERNELRELEASE=4.19.325-MuLing-perf+`
 - 仅保留必须的 4.19 修复：`kernel/hook/arm64/patch_memory.c` 的 `pud_sect()/pmd_sect()` 块映射判定（见 `.github/scripts/finasu_a17_compat.py`）
 - 手动分两步：`headers_install` 导出 UAPI 头之后再编 `Image`，并带 `KSU_REQUIRE_PREINIT=1` 确保 `preinit/runner.elf` 真正生成
-- 输入项：`kernel_branch`（`enforcing` 为纯净基线；`enforcing-susfs` 已合入 SUSFS v2.4.0 内核补丁）+ `defconfig`（默认 `vendor/wcedla_a17_defconfig`）+ `susfs`（开启 `CONFIG_KSU_SUSFS` 及子项，Tracepoint 后端）
+- 输入项：`kernel_branch`（`enforcing` 为纯净基线；`enforcing-susfs` 已合入 SUSFS v2.4.0 内核补丁）+ `defconfig`（默认 `vendor/muling_a17_defconfig`）+ `susfs`（开启 `CONFIG_KSU_SUSFS` 及子项，Tracepoint 后端）
 - 产物：`Image`、`System.map`、`kernel.config`、`preinit-runner.elf`、`dtb/`、`sha256sum.txt`，另有匹配签名的 `FinaSU-manager.apk`
 
 ## 目录
