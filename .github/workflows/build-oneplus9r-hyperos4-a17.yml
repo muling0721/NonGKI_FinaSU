@@ -23,14 +23,14 @@ on:
 env:
   KERNEL_REPO: 'muling0721/kernel_oneplus_sm8250_A17'
   FINASU_URL: 'https://github.com/LyraVoid/FinaSU.git'
-  FINASU_REF: 'v2.3.0'
-  FINASU_MANAGER_URL: 'https://github.com/LyraVoid/FinaSU/releases/download/v2.3.0/FinaSU_v2.3.0_33493-release.apk'
+  FINASU_REF: 'v2.3.1'
+  FINASU_MANAGER_URL: 'https://github.com/LyraVoid/FinaSU/releases/download/v2.3.1/FinaSU_v2.3.1_33499-release.apk'
   KERNEL_RELEASE: '4.19.325-MuLing-perf+'
   KBUILD_BUILD_USER: 'MuLing'
 
 jobs:
   build:
-    name: OnePlus 9R (lemonades) - HyperOS 4 / A17 - FinaSU v2.3.0
+    name: OnePlus 9R (lemonades) - HyperOS 4 / A17 - FinaSU v2.3.1
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
