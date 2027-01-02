@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""OnePlus 9R (SM8250 / Linux 4.19.325) compatibility fixes for FinaSU v2.3.0.
+"""OnePlus 9R (SM8250 / Linux 4.19.325) compatibility fixes for FinaSU v2.3.0 / v2.3.1.
 
-Applies idempotent fixes on top of FinaSU v2.3.0:
+Applies idempotent fixes on top of FinaSU v2.3.0 / v2.3.1:
 1. kernel/hook/arm64/patch_memory.c:
    Add 4.19 ARM64 pud_sect()/pmd_sect() block-mapping checks before
    pud_bad()/pmd_bad() reject 2MB/1GB section descriptors covering .rodata.
