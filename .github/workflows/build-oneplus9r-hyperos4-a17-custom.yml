@@ -230,6 +230,7 @@ jobs:
         run: |
           git clone -b "${{ env.FINASU_REF }}" --single-branch \
             "${{ env.FINASU_URL }}" FinaSU
+          git -C FinaSU checkout -B MuLing
           cd kernel
           "$GITHUB_WORKSPACE/FinaSU/kernel/setup.sh" --dir "$GITHUB_WORKSPACE/FinaSU"
           test -L drivers/kernelsu

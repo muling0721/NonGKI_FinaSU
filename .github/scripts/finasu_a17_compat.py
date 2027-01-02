@@ -142,6 +142,10 @@ def patch_syscall_hook_manager(finasu: Path):
 
 def patch_selinux_rules(finasu: Path):
     path = finasu / "kernel" / "selinux" / "rules.c"
+    data = path.read_text(encoding="utf-8")
+    if "refresh_policy_caches(" in data and "susfs_set_batch_sid();" in data:
+        print(f"[compat] {path} already refreshes SUSFS SIDs upstream (v2.3.1+), skipping")
+        return
 
     replacements = [
         (
