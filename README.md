@@ -11,7 +11,7 @@ Based on the build flow of [NonGKI_Kernel_Build_2nd](https://github.com/JackA1lt
 | Item | Value |
 | --- | --- |
 | Device | OnePlus 9R (`lemonades`) |
-| Kernel source | [wcedla/android_kernel_oneplus_sm8250_los](https://github.com/wcedla/android_kernel_oneplus_sm8250_los) (`lineage-22.1`) |
+| Kernel source | [muling0721/kernel_oneplus_sm8250_A17](https://github.com/muling0721/kernel_oneplus_sm8250_A17) (`enforcing-susfs` / `enforcing`) |
 | Kernel version | 4.19.325 |
 | ROM target | LineageOS 22.1 / Android 15 |
 | Root | [FinaSU](https://github.com/LyraVoid/FinaSU) `v1.6.5` (built-in, `CONFIG_KSU=y`) |

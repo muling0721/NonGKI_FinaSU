@@ -10,7 +10,7 @@
 | 项目 | 值 |
 | --- | --- |
 | 机型 | OnePlus 9R（`lemonades`） |
-| 内核源码 | [wcedla/android_kernel_oneplus_sm8250_los](https://github.com/wcedla/android_kernel_oneplus_sm8250_los)（`lineage-22.1`） |
+| 内核源码 | [muling0721/kernel_oneplus_sm8250_A17](https://github.com/muling0721/kernel_oneplus_sm8250_A17)（`enforcing-susfs` / `enforcing`） |
 | 内核版本 | 4.19.325 |
 | 目标系统 | LineageOS 22.1 / Android 15 |
 | Root 方案 | [FinaSU](https://github.com/LyraVoid/FinaSU) `v1.6.5`（`CONFIG_KSU=y` 内置） |
@@ -73,7 +73,6 @@ Patches/                                  # SUSFS 等内核补丁
 - [FinaSU](https://github.com/LyraVoid/FinaSU) - 内置 Root 方案
 - [SUSFS](https://gitlab.com/simonpunk/susfs4ksu) - @simonpunk
 - [AnyKernel3](https://github.com/osm0sis/AnyKernel3) - @osm0sis
-- [wcedla/android_kernel_oneplus_sm8250_los](https://github.com/wcedla/android_kernel_oneplus_sm8250_los) - 内核源码
 
 ## 许可
 
